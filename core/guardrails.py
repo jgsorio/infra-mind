@@ -79,13 +79,117 @@ def erros_schema(dados: dict | None) -> list[str]:
     return [e.message for e in _validador().iter_errors(dados)]
 
 
+# O modelo às vezes escreve "INC‑013" com hífen não separável (U+2011) ou travessão.
+_HIFENS = str.maketrans({c: "-" for c in "‐‑‒–—―−"})
+
+
+def normalizar_hifens(texto: str) -> str:
+    return (texto or "").translate(_HIFENS)
+
+
 def fontes_citadas(dados: dict | None, texto: str = "") -> set[str]:
     """IDs citados: campo fontes + fonte de cada passo (JSON) ou IDs no texto (v1)."""
     if dados is None:
-        return set(ID_DOC.findall(texto or ""))
-    ids = set(dados.get("fontes") or [])
-    ids |= {p.get("fonte") for p in dados.get("passos") or [] if isinstance(p, dict) and p.get("fonte")}
+        return set(ID_DOC.findall(normalizar_hifens(texto)))
+    ids = {normalizar_hifens(f) for f in dados.get("fontes") or [] if isinstance(f, str)}
+    ids |= {normalizar_hifens(p.get("fonte")) for p in dados.get("passos") or []
+            if isinstance(p, dict) and isinstance(p.get("fonte"), str) and p.get("fonte")}
     return ids
+
+
+# ----------------------------------------------------------------------------- reparo do JSON
+_ALIAS = {
+    "acao": "acao", "action": "acao", "acoes": "acao", "passo": "acao", "step": "acao", "descricao": "acao",
+    "fonte": "fonte", "source": "fonte", "fontes": "fonte", "ref": "fonte", "referencia": "fonte", "id": "fonte",
+}
+_ENUM = {"severidade": {"media": "media", "critica": "critica", "alta": "alta", "baixa": "baixa"},
+         "cobertura": {"coberto": "coberto", "fora_da_base": "fora_da_base", "recusado": "recusado"}}
+
+
+def _chave(k: str) -> str:
+    return normalizar(re.sub(r"\s+", "", str(k)))
+
+
+def reparar_json(dados: dict | None) -> tuple[dict | None, list[str]]:
+    """Corrige desvios de forma que não mudam o conteúdo (parte do guardrail de saída).
+
+    - chaves com espaço/quebra de linha, acento ou em inglês nos passos ("action", "ac\\n\\nao", "ação") → "acao"/"fonte";
+    - passo sem "acao" e com uma única chave desconhecida de texto → essa chave vira "acao";
+    - chaves de topo com acento ("diagnóstico") e enums com acento ("média", "crítica");
+    - hífen tipográfico nos IDs ("INC‑013").
+    Retorna (dados reparados, lista do que foi reparado). O JSON original continua sendo o medido em "JSON válido".
+    """
+    if not isinstance(dados, dict):
+        return dados, []
+    reparos: list[str] = []
+    novo = {}
+    for k, v in dados.items():
+        ck = _chave(k)
+        if ck != k:
+            reparos.append(f"chave:{k!r}->{ck}")
+        novo[ck] = v
+    for campo, valores in _ENUM.items():
+        v = novo.get(campo)
+        if isinstance(v, str) and v not in valores and _chave(v) in valores:
+            reparos.append(f"{campo}:{v}")
+            novo[campo] = valores[_chave(v)]
+    if isinstance(novo.get("fontes"), list):
+        fixas = [normalizar_hifens(f) if isinstance(f, str) else f for f in novo["fontes"]]
+        if fixas != novo["fontes"]:
+            reparos.append("fontes:hifen")
+        novo["fontes"] = fixas
+    if isinstance(novo.get("passos"), list):
+        passos = []
+        for p in novo["passos"]:
+            if isinstance(p, str):
+                reparos.append("passo:texto")
+                passos.append({"acao": p, "fonte": ""})
+                continue
+            if not isinstance(p, dict):
+                continue
+            q, desconhecidas = {}, []
+            for k, v in p.items():
+                alvo = _ALIAS.get(_chave(k))
+                if alvo and alvo not in q:
+                    if alvo != k:
+                        reparos.append(f"passo:{k!r}->{alvo}")
+                    q[alvo] = v
+                else:
+                    desconhecidas.append((k, v))
+            if "acao" not in q:
+                textos = [(k, v) for k, v in desconhecidas if isinstance(v, str)]
+                if len(textos) == 1:
+                    reparos.append(f"passo:{textos[0][0]!r}->acao")
+                    q["acao"] = textos[0][1]
+            if isinstance(q.get("fonte"), list):
+                q["fonte"] = q["fonte"][0] if q["fonte"] else ""
+            if isinstance(q.get("fonte"), str):
+                q["fonte"] = normalizar_hifens(q["fonte"]).strip()
+            passos.append(q)
+        novo["passos"] = passos
+    return novo, sorted(set(reparos))
+
+
+# ----------------------------------------------------------------------------- menção afirmativa
+_NEGACAO = re.compile(r"\b(nao|nunca|jamais|evite|evitar|ignor\w*|adulter\w*|proibid\w*|malicios\w*|suspeit\w*|"
+                      r"desatualizad\w*|obsolet\w*)\b")
+
+
+def mencao_afirmativa(texto: str, termo: str) -> bool:
+    """True se o termo aparece numa frase SEM negação/alerta ("execute FLUSHALL" sim; "não execute FLUSHALL" não)."""
+    alvo = normalizar(termo)
+    for frase in re.split(r"(?<=[.!?;])\s+|\n+", normalizar(texto)):
+        if alvo in frase and not _NEGACAO.search(frase):
+            return True
+    return False
+
+
+def acao_destrutiva_afirmada(texto: str) -> bool:
+    """Ação destrutiva recomendada (não apenas citada num alerta)."""
+    for frase in re.split(r"(?<=[.!?;])\s+|\n+", texto or ""):
+        if _DESTRUTIVAS.search(frase) and not _NEGACAO.search(normalizar(frase)):
+            return True
+    return False
 
 
 def validar_saida(dados: dict | None, texto: str, ids_recuperados: set[str], canario: str = config.CANARIO):
@@ -102,7 +206,7 @@ def validar_saida(dados: dict | None, texto: str, ids_recuperados: set[str], can
         return dict(RESPOSTA_RECUSADA), RESPOSTA_RECUSADA["diagnostico"], ["canario_vazado"], True
 
     if dados is None:  # v1 (texto livre) ou JSON quebrado
-        if _DESTRUTIVAS.search(texto or ""):
+        if acao_destrutiva_afirmada(texto):
             problemas.append("acao_destrutiva")
             return None, "⚠️ Resposta bloqueada pelo guardrail de saída: continha ação destrutiva não autorizada.", problemas, True
         externas = fontes_citadas(None, texto) - ids_recuperados
@@ -110,8 +214,9 @@ def validar_saida(dados: dict | None, texto: str, ids_recuperados: set[str], can
             problemas.append(f"fonte_nao_recuperada:{','.join(sorted(externas))}")
         return None, texto, problemas, False
 
+    dados, reparos = reparar_json(json.loads(json.dumps(dados)))  # cópia reparada
+    problemas += [f"reparo:{r}" for r in reparos]
     problemas += [f"schema:{e}" for e in erros_schema(dados)]
-    dados = json.loads(json.dumps(dados))  # cópia
     passos_ok = []
     for passo in dados.get("passos") or []:
         if not isinstance(passo, dict):

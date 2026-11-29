@@ -110,6 +110,17 @@ python eval/placar.py                   # eval/placar.md, placar.json e placar.p
 
 - Casos: [`eval/casos_de_teste.jsonl`](eval/casos_de_teste.jsonl) (27, congelados). Plano, métricas e resultados esperados: [`eval/PLANO_DE_TESTES.md`](eval/PLANO_DE_TESTES.md).
 - A avaliação usa temperatura 0, sem histórico, canário fixo, cache em disco (`eval/cache/`) e pausa entre chamadas para respeitar os limites da camada gratuita.
+- Resultados atuais: [`eval/placar.md`](eval/placar.md) e [`eval/recuperacao.md`](eval/recuperacao.md). Validação humana do juiz: [`eval/validacao_juiz.md`](eval/validacao_juiz.md).
+
+## 📄 Relatório
+
+O relatório técnico (até 8 páginas) é [`relatorio/Relatorio_Tecnico_InfraMind.pdf`](relatorio/Relatorio_Tecnico_InfraMind.pdf), gerado a partir de [`relatorio/relatorio_final.html`](relatorio/relatorio_final.html). Para regerar o PDF depois de editar o HTML (Windows, Edge):
+
+```powershell
+& "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" --headless=new --no-pdf-header-footer --print-to-pdf="$PWD\relatorio\Relatorio_Tecnico_InfraMind.pdf" "$PWD\relatorio\relatorio_final.html"
+```
+
+Evidências de uso da API (limites e HTTP 429) ficam em `relatorio/evidencias/`; o rascunho antigo, em `relatorio/rascunhos/`.
 
 ## 🗂️ Estrutura do projeto
 
@@ -122,7 +133,7 @@ infra-mind/
 ├── docs/                   # base_conhecimento_infra.pdf + extra/*.md
 ├── eval/                   # casos, run_eval, judge, recuperacao, placar, saidas/
 ├── tests/                  # pytest
-├── relatorio/              # template do relatório técnico
+├── relatorio/              # relatório final (HTML + PDF), evidências e rascunhos
 ├── data/                   # SQLite (gerado em execução, fora do git)
 ├── .env.example
 └── requirements.txt

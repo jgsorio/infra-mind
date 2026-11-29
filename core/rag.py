@@ -18,7 +18,7 @@ PDF_ATUALIZADO_EM = "2026-11-18"  # "Versão 2.0 · 18/11/2026" na capa do PDF
 CHUNK_SIZE = 1800
 
 _NOISE = re.compile(
-    r"^\s*(InfraMind - Base de Conhecimento.*|Documento fictício - uso interno.*|Página \d+|5\.\d+\s+\S.*)\s*$"
+    r"^\s*(InfraMind - Base de Conhecimento.*|.*Documento fictício - uso interno.*|Página \d+|5\.\d+\s+\S.*)\s*$"
 )
 _INC = re.compile(r"^[ \t]*(INC-\d{3}) - (.+)$", re.M)
 _SECAO = re.compile(
