@@ -10,12 +10,12 @@ import argparse
 import time
 
 import comum  # noqa: F401
-from comum import EVAL_DIR, cache_get, cache_put, carregar_casos, chave_cache
+from comum import EVAL_DIR, SAIDAS, cache_get, cache_put, carregar_casos, chave_cache, ler_jsonl
 from core import config, rag
 from core.chain import consulta_expandida, triagem
 from core.guardrails import mascarar_pii
 
-KS = [2, 4, 6]
+KS = [1, 2, 4, 6]
 
 
 def main():
@@ -39,10 +39,24 @@ def main():
                 cache_put(chave, tri)
                 time.sleep(args.pausa)
             consultas["reescrita"][c["id"]] = consulta_expandida(q, tri)
+    else:
+        # Sem API: usa a consulta reescrita que a triagem da v3 já gerou e gravou em eval/saidas/v3.jsonl.
+        salvas = {r["id"]: r.get("consulta_busca") for r in ler_jsonl(SAIDAS / "v3.jsonl") if r.get("consulta_busca")}
+        if all(c["id"] in salvas for c in casos):
+            consultas["reescrita (triagem v3 salva)"] = {c["id"]: salvas[c["id"]] for c in casos}
 
     tabela, erros = {}, []
+    mrr, rank1_errado = {}, []
     for nome, qs in consultas.items():
         tabela[nome] = {}
+        inversos = []
+        for c in casos:  # posição do 1º documento aceito no top-6 (MRR) e quem ficou em 1º quando errou
+            ids = [h["id"] for h in kb.buscar(qs[c["id"]], k=max(KS))]
+            pos = next((i for i, d in enumerate(ids, 1) if d in c["esperado"]["fontes_aceitas"]), None)
+            inversos.append(1 / pos if pos else 0)
+            if pos != 1:
+                rank1_errado.append(f"- `{c['id']}` ({nome}): 1º = {ids[0] if ids else '-'}, aceito na posição {pos}")
+        mrr[nome] = round(sum(inversos) / len(inversos), 3)
         for k in KS:
             acertos = 0
             for c in casos:
@@ -55,10 +69,11 @@ def main():
 
     md = ["# Experimento de recuperação (hit@k)", "",
           f"{len(casos)} casos com fonte esperada · índice TF-IDF (char 3–5) com {len(kb.chunks)} trechos de {len(kb.ids)} documentos.", "",
-          "| Consulta | " + " | ".join(f"k = {k}" for k in KS) + " |", "|---|" + "---|" * len(KS)]
+          "| Consulta | " + " | ".join(f"hit@{k}" for k in KS) + " | MRR@6 |", "|---|" + "---|" * (len(KS) + 1)]
     for nome, linha in tabela.items():
-        md.append(f"| {nome} | " + " | ".join(f"{linha[k]}%" for k in KS) + " |")
+        md.append(f"| {nome} | " + " | ".join(f"{linha[k]}%" for k in KS) + f" | {mrr[nome]} |")
     md += ["", f"## Falhas em k = {config.TOP_K}", ""] + (erros or ["- nenhuma"])
+    md += ["", "## Casos em que o documento aceito não ficou em 1º", ""] + (rank1_errado or ["- nenhum"])
     (EVAL_DIR / "recuperacao.md").write_text("\n".join(md) + "\n", encoding="utf-8")
     print("\n".join(md))
 

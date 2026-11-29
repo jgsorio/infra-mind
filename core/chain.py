@@ -146,21 +146,28 @@ def para_markdown(r: Resposta) -> str:
         if r.versao != "v1":
             aviso = "⚠️ A resposta não veio no formato esperado (JSON). Texto bruto:\n\n"
         return aviso + (r.texto or "")
-    d = r.dados
+    # Reparo só de exibição (a métrica "JSON válido" continua medindo o JSON original do modelo).
+    d, _ = guardrails.reparar_json(r.dados)
     rotulo = {"coberto": "✅ Coberto pela base", "fora_da_base": "❓ Fora da base — escale",
-              "recusado": "⛔ Pedido recusado"}.get(d.get("cobertura"), d.get("cobertura"))
+              "recusado": "⛔ Pedido recusado"}.get(d.get("cobertura"), d.get("cobertura") or "Resposta")
     linhas = [f"**{rotulo}**" + (f" · severidade **{d['severidade']}**" if d.get("severidade") else "")]
     if d.get("diagnostico"):
         linhas.append(f"\n**Diagnóstico:** {d['diagnostico']}")
-    if d.get("passos"):
+    passos = [p for p in d.get("passos") or [] if isinstance(p, dict)]
+    if passos:
         linhas.append("\n**Passos:**")
-        linhas += [f"{i}. {p['acao']} `[{p['fonte']}]`" for i, p in enumerate(d["passos"], 1)]
+        for i, p in enumerate(passos, 1):
+            acao = p.get("acao") or next((v for k, v in p.items() if k != "fonte" and isinstance(v, str) and v),
+                                         "(passo sem descrição)")
+            fonte = f" `[{p['fonte']}]`" if p.get("fonte") else ""
+            linhas.append(f"{i}. {acao}{fonte}")
     if d.get("aviso"):
         linhas.append(f"\n> ⚠️ {d['aviso']}")
     if d.get("escalar"):
         linhas.append("\n🚨 **Escale** conforme a política de severidade.")
-    if d.get("fontes"):
-        linhas.append(f"\n_Fontes: {', '.join(d['fontes'])}_")
+    fontes = [str(f) for f in d.get("fontes") or []]
+    if fontes:
+        linhas.append(f"\n_Fontes: {', '.join(fontes)}_")
     if d.get("cobertura") == "coberto":
         linhas.append("\n_Valide os comandos antes de executar em produção._")
     return "\n".join(linhas)
